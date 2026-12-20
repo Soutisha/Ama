@@ -12,8 +12,9 @@ import {
   Search,
   Cloud,
   Sparkles,
+  LogIn,
+  LogOut,
 } from 'lucide-react';
-import { solveSeating } from './solver.js';
 
 const CONSTRAINT_ITEMS = [
   {
@@ -55,15 +56,69 @@ const DEFAULT_CONSTRAINTS = {
   dietary_grouping: true,
   family_grouping: true,
 };
-const EVENT_ID = import.meta.env.VITE_EVENT_ID || 'live-shaadi';
-const API_URL = import.meta.env.VITE_API_URL;
-const API_ROOT = API_URL ? API_URL.replace(/\/(solve|state)\/?$/, '') : '';
-const STATE_URL = API_ROOT
-  ? `${API_ROOT}/state?event_id=${encodeURIComponent(EVENT_ID)}`
-  : '';
+const EVENT_ID = import.meta.env.VITE_EVENT_ID;
+const API_ROOT = (import.meta.env.VITE_API_URL || '').replace(/\/(solve|state)\/?$/, '').replace(/\/$/, '');
+const AUTH_DOMAIN = (import.meta.env.VITE_COGNITO_DOMAIN || '').replace(/\/$/, '');
+const COGNITO_CLIENT_ID = import.meta.env.VITE_COGNITO_CLIENT_ID;
+const AUTH_REDIRECT_URI = import.meta.env.VITE_AUTH_REDIRECT_URI || `${window.location.origin}/`;
+const LOCAL_API = import.meta.env.VITE_LOCAL_API === 'true';
+const AUTH_CONFIGURED = Boolean(EVENT_ID && API_ROOT && (LOCAL_API || (AUTH_DOMAIN && COGNITO_CLIENT_ID)));
+const STATE_URL = `${API_ROOT}/state?event_id=${encodeURIComponent(EVENT_ID || '')}`;
+
+const randomBase64Url = (byteLength) => {
+  const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+
+const toBase64Url = (bytes) =>
+  btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+
+const fetchWithAuth = async (url, options, token, updateToken) => {
+  const request = (bearerToken) => fetch(url, {
+    ...options,
+    headers: {
+      ...(options.headers || {}),
+      ...(LOCAL_API ? {} : { Authorization: `Bearer ${bearerToken}` }),
+    },
+  });
+  let response = await request(token);
+  if (response.status !== 401 || LOCAL_API) return response;
+
+  const refreshToken = sessionStorage.getItem('shaadi-refresh-token');
+  if (!refreshToken) {
+    sessionStorage.removeItem('shaadi-id-token');
+    updateToken(null);
+    return response;
+  }
+  const refreshResponse = await fetch(`${AUTH_DOMAIN}/oauth2/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: COGNITO_CLIENT_ID,
+      refresh_token: refreshToken,
+    }),
+  });
+  const refreshed = await refreshResponse.json();
+  if (!refreshResponse.ok || !refreshed.id_token) {
+    sessionStorage.removeItem('shaadi-id-token');
+    sessionStorage.removeItem('shaadi-refresh-token');
+    updateToken(null);
+    return response;
+  }
+  sessionStorage.setItem('shaadi-id-token', refreshed.id_token);
+  updateToken(refreshed.id_token);
+  response = await request(refreshed.id_token);
+  return response;
+};
 
 export default function App() {
   const [guests, setGuests] = useState([]);
+  const [result, setResult] = useState(null);
+  const [liveStateLoaded, setLiveStateLoaded] = useState(false);
   const [showGuestForm, setShowGuestForm] = useState(false);
   const [guestDraft, setGuestDraft] = useState({
     name: '',
@@ -74,45 +129,103 @@ export default function App() {
     conflict_with: [],
   });
   const [constraints, setConstraints] = useState(DEFAULT_CONSTRAINTS);
-  const [prevAssignments, setPrevAssignments] = useState({});
   const [view, setView] = useState('plan'); // plan | tables | guests
   const [selectedTableId, setSelectedTableId] = useState('T1');
   const [search, setSearch] = useState('');
   const [lastBanner, setLastBanner] = useState('');
-  const [syncStatus, setSyncStatus] = useState(API_URL ? 'connecting' : 'local');
+  const [authToken, setAuthToken] = useState(() => (
+    LOCAL_API ? 'local-development' : sessionStorage.getItem('shaadi-id-token')
+  ));
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState('');
+  const [syncStatus, setSyncStatus] = useState('connecting');
   const stateVersion = useRef(0);
   const pendingWrites = useRef(0);
   const stateLoaded = useRef(false);
 
-  const result = useMemo(
-    () => solveSeating(guests, constraints, prevAssignments),
-    [guests, constraints, prevAssignments]
-  );
-
-  const isSyncReady = syncStatus === 'connected' || syncStatus === 'local';
-  const selectedTable = result.tables.find((t) => t.id === selectedTableId) || result.tables[0];
+  const isSyncReady = syncStatus === 'connected';
+  const selectedTable = result?.tables.find((t) => t.id === selectedTableId) || result?.tables[0];
+  const authHeaders = LOCAL_API ? {} : { Authorization: `Bearer ${authToken}` };
 
   useEffect(() => {
-    if (!STATE_URL) return undefined;
+    let active = true;
+    const completeLogin = async () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const error = params.get('error_description') || params.get('error');
+        if (error) {
+          throw new Error(error);
+        }
+        const code = params.get('code');
+        if (!code) return;
+        const callbackState = params.get('state');
+        const expectedState = sessionStorage.getItem('shaadi-oauth-state');
+        const verifier = sessionStorage.getItem('shaadi-pkce-verifier');
+        if (!callbackState || callbackState !== expectedState || !verifier) {
+          throw new Error('Sign-in verification failed. Please sign in again.');
+        }
+        const response = await fetch(`${AUTH_DOMAIN}/oauth2/token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'authorization_code',
+            client_id: COGNITO_CLIENT_ID,
+            code,
+            redirect_uri: AUTH_REDIRECT_URI,
+            code_verifier: verifier,
+          }),
+        });
+        const payload = await response.json();
+        if (!response.ok || !payload.id_token) {
+          throw new Error(payload.error_description || 'Could not complete sign-in.');
+        }
+        sessionStorage.setItem('shaadi-id-token', payload.id_token);
+        if (payload.refresh_token) sessionStorage.setItem('shaadi-refresh-token', payload.refresh_token);
+        sessionStorage.removeItem('shaadi-pkce-verifier');
+        sessionStorage.removeItem('shaadi-oauth-state');
+        if (active) setAuthToken(payload.id_token);
+      } catch (error) {
+        if (active) setAuthError(error.message);
+      } finally {
+        window.history.replaceState({}, document.title, window.location.pathname);
+        if (active) setAuthLoading(false);
+      }
+    };
+    completeLogin();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const applyLiveState = (liveState) => {
+    setGuests(Array.isArray(liveState.guests) ? liveState.guests : []);
+    setConstraints({ ...DEFAULT_CONSTRAINTS, ...liveState.constraints });
+    setResult(liveState.result);
+    stateVersion.current = Number(liveState.version || 0);
+    stateLoaded.current = true;
+    setLiveStateLoaded(true);
+  };
+
+  useEffect(() => {
+    if ((!authToken && !LOCAL_API) || !AUTH_CONFIGURED) return undefined;
     let active = true;
     const syncState = async () => {
       if (pendingWrites.current) return;
       try {
-        const response = await fetch(STATE_URL);
-        if (!response.ok) throw new Error(`State request failed (${response.status})`);
+        const response = await fetchWithAuth(STATE_URL, { headers: authHeaders }, authToken, setAuthToken);
         const liveState = await response.json();
+        if (!response.ok) {
+          throw new Error(liveState.error || liveState.detail || `State request failed (${response.status})`);
+        }
         if (!active || pendingWrites.current) return;
         const version = Number(liveState.version || 0);
-        if (!stateLoaded.current || version > stateVersion.current) {
-          setGuests(Array.isArray(liveState.guests) ? liveState.guests : []);
-          setConstraints({ ...DEFAULT_CONSTRAINTS, ...liveState.constraints });
-          setPrevAssignments(liveState.assignments || {});
-          stateVersion.current = version;
-          stateLoaded.current = true;
+        if (!stateLoaded.current || version > stateVersion.current) applyLiveState(liveState);
+        if (active) setSyncStatus('connected');
+      } catch (error) {
+        if (active) {
+          setSyncStatus('offline');
+          setLastBanner(`Live state unavailable: ${error.message}`);
         }
-        setSyncStatus('connected');
-      } catch {
-        if (active) setSyncStatus('offline');
       }
     };
     syncState();
@@ -121,28 +234,18 @@ export default function App() {
       active = false;
       window.clearInterval(intervalId);
     };
-  }, []);
+  }, [authToken]);
 
-  const toggleConstraint = (key) => {
-    setPrevAssignments(result.assignments);
-    const nextConstraints = { ...constraints, [key]: !constraints[key] };
-    setConstraints(nextConstraints);
-    persistPlan(guests, nextConstraints, result.assignments);
-    setLastBanner(`Updated constraint: ${key.replace(/_/g, ' ')}`);
-  };
-
-  const persistPlan = async (
-    nextGuests,
-    nextConstraints = constraints,
-    previousAssignments = prevAssignments
-  ) => {
-    if (!API_URL) return;
+  const persistPlan = async (nextGuests, nextConstraints, previousAssignments) => {
     pendingWrites.current += 1;
     setSyncStatus('syncing');
     try {
-      const response = await fetch(API_URL, {
+      const response = await fetchWithAuth(`${API_ROOT}/solve`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          ...authHeaders,
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify({
           event_id: EVENT_ID,
           constraints: nextConstraints,
@@ -150,21 +253,34 @@ export default function App() {
           previous_assignments: previousAssignments,
           expected_version: stateVersion.current,
         }),
-      });
+      }, authToken, setAuthToken);
       const payload = await response.json();
       if (!response.ok) {
+        if (response.status === 409) {
+          const currentResponse = await fetchWithAuth(STATE_URL, { headers: authHeaders }, authToken, setAuthToken);
+          if (currentResponse.ok) applyLiveState(await currentResponse.json());
+          throw new Error('Another user changed this event. The latest plan was refreshed; retry your change.');
+        }
         throw new Error(payload.error || payload.detail || `Save failed (${response.status})`);
       }
-      if (payload.state_version !== undefined) {
-        stateVersion.current = Number(payload.state_version);
-        stateLoaded.current = true;
-      }
+      const stateResponse = await fetchWithAuth(STATE_URL, { headers: authHeaders }, authToken, setAuthToken);
+      if (!stateResponse.ok) throw new Error(`Saved, but state refresh failed (${stateResponse.status})`);
+      applyLiveState(await stateResponse.json());
       setSyncStatus('connected');
+      return true;
     } catch (error) {
       setSyncStatus('offline');
-      setLastBanner(`Live sync failed: ${error.message}. Check connection and retry.`);
+      setLastBanner(`Live save failed: ${error.message}`);
+      return false;
     } finally {
       pendingWrites.current -= 1;
+    }
+  };
+
+  const toggleConstraint = async (key) => {
+    const nextConstraints = { ...constraints, [key]: !constraints[key] };
+    if (await persistPlan(guests, nextConstraints, result.assignments)) {
+      setLastBanner(`Updated constraint: ${key.replace(/_/g, ' ')}`);
     }
   };
 
@@ -172,10 +288,8 @@ export default function App() {
     event.preventDefault();
     if (!guestDraft.name.trim() || !guestDraft.family.trim()) return;
 
-    setPrevAssignments(result.assignments);
-    const id = `G${crypto.randomUUID()}`;
     const newGuest = {
-      id,
+      id: crypto.randomUUID(),
       name: guestDraft.name.trim(),
       family: guestDraft.family.trim(),
       elderly: guestDraft.elderly,
@@ -185,34 +299,109 @@ export default function App() {
       rsvp: 'confirmed',
     };
     const nextGuests = [...guests, newGuest];
-    setGuests(nextGuests);
-    setGuestDraft({ name: '', family: '', diet: 'Veg', elderly: false, wheelchair: false, conflict_with: [] });
-    setShowGuestForm(false);
-    setLastBanner(`Added ${newGuest.name} and re-solved.`);
-    await persistPlan(nextGuests, constraints, result.assignments);
+    if (await persistPlan(nextGuests, constraints, result.assignments)) {
+      setGuestDraft({ name: '', family: '', diet: 'Veg', elderly: false, wheelchair: false, conflict_with: [] });
+      setShowGuestForm(false);
+      setLastBanner(`Added ${newGuest.name} and re-solved.`);
+    }
   };
 
   const handleRemoveGuest = async (guestId) => {
-    setPrevAssignments(result.assignments);
-    const nextGuests = guests.filter((guest) => guest.id !== guestId);
-    setGuests(nextGuests);
-    setLastBanner('Guest removed and seating re-solved live.');
-    await persistPlan(nextGuests, constraints, result.assignments);
+    const nextGuests = guests
+      .filter((guest) => guest.id !== guestId)
+      .map((guest) => ({
+        ...guest,
+        conflict_with: (guest.conflict_with || []).filter((id) => id !== guestId),
+      }));
+    if (await persistPlan(nextGuests, constraints, result.assignments)) {
+      setLastBanner('Guest removed and seating re-solved live.');
+    }
   };
 
   const handleClearGuests = async () => {
-    setPrevAssignments({});
-    setGuests([]);
-    setLastBanner('All live guest data cleared.');
-    await persistPlan([], constraints, {});
+    if (await persistPlan([], constraints, {})) setLastBanner('All live guest data cleared.');
+  };
+
+  const beginLogin = async () => {
+    const verifier = randomBase64Url(32);
+    const state = randomBase64Url(16);
+    const challenge = toBase64Url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+    sessionStorage.setItem('shaadi-pkce-verifier', verifier);
+    sessionStorage.setItem('shaadi-oauth-state', state);
+    const authorizeUrl = new URL(`${AUTH_DOMAIN}/oauth2/authorize`);
+    authorizeUrl.search = new URLSearchParams({
+      response_type: 'code',
+      client_id: COGNITO_CLIENT_ID,
+      redirect_uri: AUTH_REDIRECT_URI,
+      scope: 'openid email',
+      state,
+      code_challenge_method: 'S256',
+      code_challenge: challenge,
+    });
+    window.location.assign(authorizeUrl);
+  };
+
+  const signOut = () => {
+    sessionStorage.removeItem('shaadi-id-token');
+    sessionStorage.removeItem('shaadi-refresh-token');
+    setAuthToken(null);
+    setLiveStateLoaded(false);
+    stateLoaded.current = false;
+    const logoutUrl = new URL(`${AUTH_DOMAIN}/logout`);
+    logoutUrl.search = new URLSearchParams({
+      client_id: COGNITO_CLIENT_ID,
+      logout_uri: AUTH_REDIRECT_URI,
+    });
+    window.location.assign(logoutUrl);
   };
 
   const filteredGuests = useMemo(() => {
     const q = search.trim().toLowerCase();
     return guests
-      .filter((g) => !q || g.name.toLowerCase().includes(q) || g.family.toLowerCase().includes(q) || g.diet.toLowerCase().includes(q))
-      .slice(0, 60);
+      .filter((g) => !q || g.name.toLowerCase().includes(q) || g.family.toLowerCase().includes(q) || g.diet.toLowerCase().includes(q));
   }, [guests, search]);
+
+  if (authLoading) {
+    return <div className="connection-screen">Checking secure sign-in…</div>;
+  }
+
+  if (!AUTH_CONFIGURED) {
+    return (
+      <div className="connection-screen">
+        <h1>Live event setup required</h1>
+        <p>{LOCAL_API
+          ? 'Configure VITE_API_URL and VITE_EVENT_ID to connect to the local persistent API.'
+          : 'Configure VITE_API_URL, VITE_EVENT_ID, VITE_COGNITO_DOMAIN, and VITE_COGNITO_CLIENT_ID to connect to the authenticated API.'}</p>
+        {authError && <p role="alert">{authError}</p>}
+      </div>
+    );
+  }
+
+  if (!authToken && !LOCAL_API) {
+    return (
+      <div className="connection-screen">
+        <h1>Shaadi Seating Solver</h1>
+        <p>Sign in with the account assigned to event <strong>{EVENT_ID}</strong>. Access is restricted to that event.</p>
+        {authError && <p role="alert">{authError}</p>}
+        <button className="resolve-btn login-btn" onClick={beginLogin}>
+          <LogIn size={16} /> Sign in securely
+        </button>
+      </div>
+    );
+  }
+
+  if (!liveStateLoaded || !result) {
+    return (
+      <div className="connection-screen">
+        <h1>{syncStatus === 'offline' ? 'Live service unavailable' : 'Loading live event…'}</h1>
+        <p>{lastBanner || 'Connecting to the event API and loading its persisted seating state.'}</p>
+        {syncStatus === 'offline' && (
+          <button className="small-btn" onClick={() => window.location.reload()}>Retry connection</button>
+        )}
+        {!LOCAL_API && <button className="small-btn" onClick={signOut}>Sign out</button>}
+      </div>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -229,8 +418,13 @@ export default function App() {
         </nav>
         <div className={`team-pill sync-${syncStatus}`}>
           <span className="sync-dot" />
-          {syncStatus === 'connected' ? 'Live sync' : syncStatus === 'syncing' ? 'Syncing…' : syncStatus === 'connecting' ? 'Connecting…' : syncStatus === 'offline' ? 'Sync offline' : 'Local only'}
+          {syncStatus === 'connected' ? 'Live sync' : syncStatus === 'syncing' ? 'Saving…' : syncStatus === 'connecting' ? 'Connecting…' : 'Sync offline'}
         </div>
+        {!LOCAL_API && (
+          <button className="small-btn" onClick={signOut} title="Sign out of this event">
+            <LogOut size={14} /> Sign out
+          </button>
+        )}
       </header>
 
       <section className="hero">

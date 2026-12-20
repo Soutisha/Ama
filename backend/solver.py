@@ -31,6 +31,58 @@ DEFAULT_TABLES: list[dict[str, Any]] = [
 ]
 
 DIETS = ["Veg", "Non-Veg", "Jain"]
+CONSTRAINT_KEYS = {
+    "elders_warm_zone",
+    "wheelchair_access",
+    "conflict_separation",
+    "dietary_grouping",
+    "family_grouping",
+}
+
+
+def validate_constraints(constraints: dict[str, bool] | None) -> None:
+    if constraints is None:
+        return
+    if not isinstance(constraints, dict):
+        raise ValueError("Constraints must be an object")
+    if any(
+        key not in CONSTRAINT_KEYS or not isinstance(value, bool)
+        for key, value in constraints.items()
+    ):
+        raise ValueError("Constraints must contain only known boolean settings")
+
+
+def validate_guests(guests: list[dict[str, Any]]) -> None:
+    if not isinstance(guests, list) or len(guests) > 1000:
+        raise ValueError("Guests must be a list of no more than 1000 records")
+
+    guest_ids: set[str] = set()
+    for guest in guests:
+        if not isinstance(guest, dict):
+            raise ValueError("Each guest must be an object")
+        for field in ("id", "name", "family"):
+            value = guest.get(field)
+            if not isinstance(value, str) or not value.strip() or len(value) > 160:
+                raise ValueError(f"Guest {field} must be a non-empty string of at most 160 characters")
+        if guest["id"] in guest_ids:
+            raise ValueError("Guest IDs must be unique")
+        guest_ids.add(guest["id"])
+        if guest.get("diet") not in DIETS:
+            raise ValueError("Guest diet must be Veg, Non-Veg, or Jain")
+        for field in ("elderly", "wheelchair"):
+            if field in guest and not isinstance(guest[field], bool):
+                raise ValueError(f"Guest {field} must be a boolean")
+        conflicts = guest.get("conflict_with", [])
+        if not isinstance(conflicts, list) or any(not isinstance(item, str) for item in conflicts):
+            raise ValueError("Guest conflict_with must be a list of guest IDs")
+        if guest["id"] in conflicts:
+            raise ValueError("A guest cannot conflict with themselves")
+        if guest.get("rsvp", "confirmed") not in ("confirmed", "cancelled"):
+            raise ValueError("Guest rsvp must be confirmed or cancelled")
+
+    for guest in guests:
+        if any(conflict_id not in guest_ids for conflict_id in guest.get("conflict_with", [])):
+            raise ValueError("Guest conflicts must reference guests in this event")
 
 
 def solve_seating(
@@ -39,7 +91,10 @@ def solve_seating(
     constraints: dict[str, bool] | None = None,
     previous_assignments: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    guests = [g for g in (guests or []) if g.get("rsvp", "confirmed") != "cancelled"]
+    guest_records = guests or []
+    validate_guests(guest_records)
+    validate_constraints(constraints)
+    guests = [g for g in guest_records if g.get("rsvp", "confirmed") != "cancelled"]
     tables = tables or DEFAULT_TABLES
     c = {
         "elders_warm_zone": True,

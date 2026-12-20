@@ -5,4 +5,8 @@ frontend/dist/
 __pycache__/
 *.pyc
 .env
+.env.*
+!.env.example
 .aws-sam/
+*.sqlite3
+*.sqlite3-*

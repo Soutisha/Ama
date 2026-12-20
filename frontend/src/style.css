@@ -19,6 +19,15 @@ body {
   color: var(--text);
 }
 
+.connection-screen {
+  max-width: 520px; margin: 14vh auto; padding: 28px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+  box-shadow: 0 4px 16px rgba(90,50,10,0.05);
+}
+.connection-screen h1 { margin-top: 0; }
+.connection-screen p { color: var(--muted); line-height: 1.5; }
+.login-btn { width: auto; padding: 11px 18px; }
+
 .app-shell { max-width: 1400px; margin: 0 auto; padding: 14px 20px 28px; }
 
 .topbar {
@@ -43,6 +52,7 @@ body {
 .topnav button.active { color: var(--text); border-bottom-color: var(--accent); }
 .team-pill { font-size: 13px; color: var(--muted); font-weight: 600; }
 .team-pill { display: flex; align-items: center; gap: 7px; }
+.topbar > .small-btn { display: flex; align-items: center; gap: 5px; }
 .sync-dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
 .sync-connected .sync-dot { background: #16a34a; }
 .sync-syncing .sync-dot, .sync-connecting .sync-dot { background: #f59e0b; }

@@ -1,26 +1,90 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Shaadi Seating Solver - Amplify + Step Functions + Lambda + DynamoDB
+Description: Authenticated Shaadi Seating Solver with Amplify, Step Functions, Lambda, and DynamoDB
+
+Parameters:
+  FrontendUrl:
+    Type: String
+    Description: Exact frontend origin used for Cognito callbacks and API CORS
+  CognitoDomainPrefix:
+    Type: String
+    Description: Globally unique Cognito hosted UI domain prefix
 
 Globals:
   Function:
     Runtime: python3.11
-    Timeout: 15
+    Timeout: 30
     MemorySize: 256
 
 Resources:
+  EventUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "${AWS::StackName}-users"
+      AutoVerifiedAttributes:
+        - email
+      UsernameAttributes:
+        - email
+      Schema:
+        - Name: event_id
+          AttributeDataType: String
+          Mutable: true
+          StringAttributeConstraints:
+            MinLength: '1'
+            MaxLength: '64'
+
+  EventUserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Ref CognitoDomainPrefix
+      UserPoolId: !Ref EventUserPool
+
+  EventUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref EventUserPool
+      ClientName: !Sub "${AWS::StackName}-web"
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows:
+        - code
+      AllowedOAuthScopes:
+        - openid
+        - email
+      CallbackURLs:
+        - !Sub "${FrontendUrl}/"
+      LogoutURLs:
+        - !Sub "${FrontendUrl}/"
+      SupportedIdentityProviders:
+        - COGNITO
+      ReadAttributes:
+        - email
+        - custom:event_id
+      WriteAttributes:
+        - email
+
   SeatingHttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
       CorsConfiguration:
         AllowOrigins:
-          - '*'
+          - !Ref FrontendUrl
         AllowMethods:
           - GET
           - POST
           - OPTIONS
         AllowHeaders:
+          - Authorization
           - Content-Type
+      Auth:
+        Authorizers:
+          CognitoAuthorizer:
+            IdentitySource: "$request.header.Authorization"
+            JwtConfiguration:
+              issuer: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${EventUserPool}"
+              audience:
+                - !Ref EventUserPoolClient
+        DefaultAuthorizer: CognitoAuthorizer
 
   SeatingPlansTable:
     Type: AWS::DynamoDB::Table
@@ -46,29 +110,40 @@ Resources:
       Environment:
         Variables:
           TABLE_NAME: !Ref SeatingPlansTable
+          STATE_MACHINE_ARN: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-workflow"
       Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref SeatingPlansTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:TransactWriteItems
+              Resource: !GetAtt SeatingPlansTable.Arn
+        - Statement:
+            - Effect: Allow
+              Action:
+                - states:StartSyncExecution
+              Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-workflow"
       Events:
         SolveApi:
           Type: HttpApi
           Properties:
             ApiId: !Ref SeatingHttpApi
             Path: /solve
-            Method: post
+            Method: POST
         StateApi:
           Type: HttpApi
           Properties:
             ApiId: !Ref SeatingHttpApi
             Path: /state
-            Method: get
+            Method: GET
 
   SeatingWorkflowStateMachine:
     Type: AWS::Serverless::StateMachine
     Properties:
       Name: !Sub "${AWS::StackName}-workflow"
+      Type: EXPRESS
       Definition:
-        Comment: Orchestrates constraint-aware seating generation and RSVP re-solving
+        Comment: Runs the solver and atomically persists the current plan and history
         StartAt: SolveSeating
         States:
           SolveSeating:
@@ -81,14 +156,23 @@ Resources:
 
 Outputs:
   ApiEndpoint:
-    Description: HTTP API endpoint for seating solver
-    Value: !Sub "https://${SeatingHttpApi}.execute-api.${AWS::Region}.amazonaws.com/solve"
-  ApiStateEndpoint:
-    Description: HTTP API endpoint for shared live seating state
-    Value: !Sub "https://${SeatingHttpApi}.execute-api.${AWS::Region}.amazonaws.com/state"
+    Description: HTTP API endpoint root for solve and state
+    Value: !Sub "https://${SeatingHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
   DynamoTableName:
-    Description: DynamoDB table storing seating plans & RSVP versions
+    Description: DynamoDB table storing event state and seating plan history
     Value: !Ref SeatingPlansTable
   StateMachineArn:
-    Description: Step Functions workflow ARN
+    Description: Express workflow ARN
     Value: !Ref SeatingWorkflowStateMachine
+  CognitoIssuer:
+    Description: Cognito JWT issuer
+    Value: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${EventUserPool}"
+  CognitoHostedUi:
+    Description: Cognito hosted UI origin
+    Value: !Sub "https://${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com"
+  CognitoClientId:
+    Description: Public web application client ID
+    Value: !Ref EventUserPoolClient
+  CognitoUserPoolId:
+    Description: User pool ID; create users with an administrator-managed custom:event_id attribute
+    Value: !Ref EventUserPool
