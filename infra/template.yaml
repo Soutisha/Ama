@@ -1,0 +1,71 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Shaadi Seating Solver - Amplify + Step Functions + Lambda + DynamoDB
+
+Globals:
+  Function:
+    Runtime: python3.11
+    Timeout: 15
+    MemorySize: 256
+
+Resources:
+  SeatingPlansTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${AWS::StackName}-plans"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+
+  SeatingSolverFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: lambda_handler.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref SeatingPlansTable
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref SeatingPlansTable
+      Events:
+        SolveApi:
+          Type: HttpApi
+          Properties:
+            Path: /solve
+            Method: post
+
+  SeatingWorkflowStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub "${AWS::StackName}-workflow"
+      Definition:
+        Comment: Orchestrates constraint-aware seating generation and RSVP re-solving
+        StartAt: SolveSeating
+        States:
+          SolveSeating:
+            Type: Task
+            Resource: !GetAtt SeatingSolverFunction.Arn
+            End: true
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref SeatingSolverFunction
+
+Outputs:
+  ApiEndpoint:
+    Description: HTTP API endpoint for seating solver
+    Value: !Sub "https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com/solve"
+  DynamoTableName:
+    Description: DynamoDB table storing seating plans & RSVP versions
+    Value: !Ref SeatingPlansTable
+  StateMachineArn:
+    Description: Step Functions workflow ARN
+    Value: !Ref SeatingWorkflowStateMachine
