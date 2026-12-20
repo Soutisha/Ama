@@ -16,7 +16,7 @@ export function solveSeating(guests, constraints = {}, previousAssignments = {})
   const c = {
     elders_warm_zone: true,
     wheelchair_access: true,
-    uncle_separation: true,
+    conflict_separation: true,
     dietary_grouping: true,
     family_grouping: true,
     ...constraints,
@@ -31,7 +31,7 @@ export function solveSeating(guests, constraints = {}, previousAssignments = {})
     if (tableGuests[tid].length >= t.capacity) return false;
     if (c.elders_warm_zone && g.elderly && t.zone !== 'warm') return false;
     if (c.wheelchair_access && g.wheelchair && !t.wheelchair_accessible) return false;
-    if (c.uncle_separation) {
+    if (c.conflict_separation) {
       const conflicts = new Set(g.conflict_with || []);
       for (const o of tableGuests[tid]) {
         if (conflicts.has(o.id) || (o.conflict_with || []).includes(g.id)) return false;
@@ -79,9 +79,18 @@ export function solveSeating(guests, constraints = {}, previousAssignments = {})
   const eldersInWarm = activeGuests.filter((g) => g.elderly && tableMap[assignments[g.id]]?.zone === 'warm').length;
   const wheelchairTotal = activeGuests.filter((g) => g.wheelchair).length;
   const wheelchairOk = activeGuests.filter((g) => g.wheelchair && tableMap[assignments[g.id]]?.wheelchair_accessible).length;
-  const uncleATable = assignments.G001 || '—';
-  const uncleBTable = assignments.G002 || '—';
-  const uncleSeparated = !assignments.G001 || !assignments.G002 || uncleATable !== uncleBTable;
+  const conflictPairs = new Set();
+  for (const guest of activeGuests) {
+    for (const conflictId of guest.conflict_with || []) {
+      if (assignments[guest.id] && assignments[conflictId]) {
+        conflictPairs.add([guest.id, conflictId].sort().join('|'));
+      }
+    }
+  }
+  const separatedConflictPairs = [...conflictPairs].filter((pair) => {
+    const [guestId, conflictId] = pair.split('|');
+    return assignments[guestId] !== assignments[conflictId];
+  }).length;
 
   const tables = DEFAULT_TABLES.map((t) => {
     const gs = tableGuests[t.id];
@@ -110,7 +119,7 @@ export function solveSeating(guests, constraints = {}, previousAssignments = {})
       unplacedCount === 0 &&
       (!c.elders_warm_zone || eldersInWarm === eldersTotal) &&
       (!c.wheelchair_access || wheelchairOk === wheelchairTotal) &&
-      (!c.uncle_separation || uncleSeparated),
+      (!c.conflict_separation || separatedConflictPairs === conflictPairs.size),
     unplaced_count: unplacedCount,
     moved_count: movedCount,
     insights: {
@@ -119,9 +128,8 @@ export function solveSeating(guests, constraints = {}, previousAssignments = {})
       wheelchair_total: wheelchairTotal,
       wheelchair_ok: wheelchairOk,
       wheelchair_tables: DEFAULT_TABLES.filter((t) => t.wheelchair_accessible).length,
-      uncle_a_table: uncleATable,
-      uncle_b_table: uncleBTable,
-      uncle_separated: uncleSeparated,
+      conflict_pairs: conflictPairs.size,
+      conflicts_separated: separatedConflictPairs,
       avg_fill: (activeGuests.length / DEFAULT_TABLES.length).toFixed(1),
     },
     tables,

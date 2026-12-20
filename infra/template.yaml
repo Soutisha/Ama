@@ -9,6 +9,19 @@ Globals:
     MemorySize: 256
 
 Resources:
+  SeatingHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - '*'
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+
   SeatingPlansTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -40,8 +53,15 @@ Resources:
         SolveApi:
           Type: HttpApi
           Properties:
+            ApiId: !Ref SeatingHttpApi
             Path: /solve
             Method: post
+        StateApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SeatingHttpApi
+            Path: /state
+            Method: get
 
   SeatingWorkflowStateMachine:
     Type: AWS::Serverless::StateMachine
@@ -62,7 +82,10 @@ Resources:
 Outputs:
   ApiEndpoint:
     Description: HTTP API endpoint for seating solver
-    Value: !Sub "https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com/solve"
+    Value: !Sub "https://${SeatingHttpApi}.execute-api.${AWS::Region}.amazonaws.com/solve"
+  ApiStateEndpoint:
+    Description: HTTP API endpoint for shared live seating state
+    Value: !Sub "https://${SeatingHttpApi}.execute-api.${AWS::Region}.amazonaws.com/state"
   DynamoTableName:
     Description: DynamoDB table storing seating plans & RSVP versions
     Value: !Ref SeatingPlansTable

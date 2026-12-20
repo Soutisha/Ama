@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Users,
@@ -29,9 +29,9 @@ const CONSTRAINT_ITEMS = [
     icon: Accessibility,
   },
   {
-    key: 'uncle_separation',
-    title: 'Uncle Separation',
-    desc: 'Keep Uncle A and Uncle B at different tables',
+    key: 'conflict_separation',
+    title: 'Guest Conflict Separation',
+    desc: 'Keep guests marked as conflicts at different tables',
     icon: ShieldAlert,
   },
   {
@@ -48,6 +48,20 @@ const CONSTRAINT_ITEMS = [
   },
 ];
 
+const DEFAULT_CONSTRAINTS = {
+  elders_warm_zone: true,
+  wheelchair_access: true,
+  conflict_separation: true,
+  dietary_grouping: true,
+  family_grouping: true,
+};
+const EVENT_ID = import.meta.env.VITE_EVENT_ID || 'live-shaadi';
+const API_URL = import.meta.env.VITE_API_URL;
+const API_ROOT = API_URL ? API_URL.replace(/\/(solve|state)\/?$/, '') : '';
+const STATE_URL = API_ROOT
+  ? `${API_ROOT}/state?event_id=${encodeURIComponent(EVENT_ID)}`
+  : '';
+
 export default function App() {
   const [guests, setGuests] = useState([]);
   const [showGuestForm, setShowGuestForm] = useState(false);
@@ -57,53 +71,100 @@ export default function App() {
     diet: 'Veg',
     elderly: false,
     wheelchair: false,
+    conflict_with: [],
   });
-  const [constraints, setConstraints] = useState({
-    elders_warm_zone: true,
-    wheelchair_access: true,
-    uncle_separation: true,
-    dietary_grouping: true,
-    family_grouping: true,
-  });
+  const [constraints, setConstraints] = useState(DEFAULT_CONSTRAINTS);
   const [prevAssignments, setPrevAssignments] = useState({});
   const [view, setView] = useState('plan'); // plan | tables | guests
   const [selectedTableId, setSelectedTableId] = useState('T1');
   const [search, setSearch] = useState('');
   const [lastBanner, setLastBanner] = useState('');
+  const [syncStatus, setSyncStatus] = useState(API_URL ? 'connecting' : 'local');
+  const stateVersion = useRef(0);
+  const pendingWrites = useRef(0);
+  const stateLoaded = useRef(false);
 
   const result = useMemo(
     () => solveSeating(guests, constraints, prevAssignments),
     [guests, constraints, prevAssignments]
   );
 
+  const isSyncReady = syncStatus === 'connected' || syncStatus === 'local';
   const selectedTable = result.tables.find((t) => t.id === selectedTableId) || result.tables[0];
+
+  useEffect(() => {
+    if (!STATE_URL) return undefined;
+    let active = true;
+    const syncState = async () => {
+      if (pendingWrites.current) return;
+      try {
+        const response = await fetch(STATE_URL);
+        if (!response.ok) throw new Error(`State request failed (${response.status})`);
+        const liveState = await response.json();
+        if (!active || pendingWrites.current) return;
+        const version = Number(liveState.version || 0);
+        if (!stateLoaded.current || version > stateVersion.current) {
+          setGuests(Array.isArray(liveState.guests) ? liveState.guests : []);
+          setConstraints({ ...DEFAULT_CONSTRAINTS, ...liveState.constraints });
+          setPrevAssignments(liveState.assignments || {});
+          stateVersion.current = version;
+          stateLoaded.current = true;
+        }
+        setSyncStatus('connected');
+      } catch {
+        if (active) setSyncStatus('offline');
+      }
+    };
+    syncState();
+    const intervalId = window.setInterval(syncState, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, []);
 
   const toggleConstraint = (key) => {
     setPrevAssignments(result.assignments);
-    setConstraints((prev) => {
-      const nextConstraints = { ...prev, [key]: !prev[key] };
-      persistPlan(guests, nextConstraints);
-      return nextConstraints;
-    });
+    const nextConstraints = { ...constraints, [key]: !constraints[key] };
+    setConstraints(nextConstraints);
+    persistPlan(guests, nextConstraints, result.assignments);
     setLastBanner(`Updated constraint: ${key.replace(/_/g, ' ')}`);
   };
 
-  const persistPlan = async (nextGuests, nextConstraints = constraints) => {
-    const apiUrl = import.meta.env.VITE_API_URL;
-    if (!apiUrl) return;
+  const persistPlan = async (
+    nextGuests,
+    nextConstraints = constraints,
+    previousAssignments = prevAssignments
+  ) => {
+    if (!API_URL) return;
+    pendingWrites.current += 1;
+    setSyncStatus('syncing');
     try {
-      await fetch(apiUrl, {
+      const response = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          event_id: 'live-shaadi',
+          event_id: EVENT_ID,
           constraints: nextConstraints,
           guests: nextGuests,
-          previous_assignments: prevAssignments,
+          previous_assignments: previousAssignments,
+          expected_version: stateVersion.current,
         }),
       });
-    } catch {
-      setLastBanner('Live API unavailable. Changes are running in local realtime mode.');
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload.error || payload.detail || `Save failed (${response.status})`);
+      }
+      if (payload.state_version !== undefined) {
+        stateVersion.current = Number(payload.state_version);
+        stateLoaded.current = true;
+      }
+      setSyncStatus('connected');
+    } catch (error) {
+      setSyncStatus('offline');
+      setLastBanner(`Live sync failed: ${error.message}. Check connection and retry.`);
+    } finally {
+      pendingWrites.current -= 1;
     }
   };
 
@@ -112,7 +173,7 @@ export default function App() {
     if (!guestDraft.name.trim() || !guestDraft.family.trim()) return;
 
     setPrevAssignments(result.assignments);
-    const id = `G${String(guests.length + 1).padStart(3, '0')}`;
+    const id = `G${crypto.randomUUID()}`;
     const newGuest = {
       id,
       name: guestDraft.name.trim(),
@@ -120,15 +181,15 @@ export default function App() {
       elderly: guestDraft.elderly,
       wheelchair: guestDraft.wheelchair,
       diet: guestDraft.diet,
-      conflict_with: [],
+      conflict_with: guestDraft.conflict_with,
       rsvp: 'confirmed',
     };
     const nextGuests = [...guests, newGuest];
     setGuests(nextGuests);
-    setGuestDraft({ name: '', family: '', diet: 'Veg', elderly: false, wheelchair: false });
+    setGuestDraft({ name: '', family: '', diet: 'Veg', elderly: false, wheelchair: false, conflict_with: [] });
     setShowGuestForm(false);
-    setLastBanner(`Added ${newGuest.name} and re-solved live.`);
-    await persistPlan(nextGuests);
+    setLastBanner(`Added ${newGuest.name} and re-solved.`);
+    await persistPlan(nextGuests, constraints, result.assignments);
   };
 
   const handleRemoveGuest = async (guestId) => {
@@ -136,14 +197,14 @@ export default function App() {
     const nextGuests = guests.filter((guest) => guest.id !== guestId);
     setGuests(nextGuests);
     setLastBanner('Guest removed and seating re-solved live.');
-    await persistPlan(nextGuests);
+    await persistPlan(nextGuests, constraints, result.assignments);
   };
 
   const handleClearGuests = async () => {
     setPrevAssignments({});
     setGuests([]);
     setLastBanner('All live guest data cleared.');
-    await persistPlan([]);
+    await persistPlan([], constraints, {});
   };
 
   const filteredGuests = useMemo(() => {
@@ -166,7 +227,10 @@ export default function App() {
           <button className={view === 'guests' ? 'active' : ''} onClick={() => setView('guests')}>Guests</button>
           <button className={view === 'tables' ? 'active' : ''} onClick={() => setView('tables')}>Tables</button>
         </nav>
-        <div className="team-pill">Team Soutisha</div>
+        <div className={`team-pill sync-${syncStatus}`}>
+          <span className="sync-dot" />
+          {syncStatus === 'connected' ? 'Live sync' : syncStatus === 'syncing' ? 'Syncing…' : syncStatus === 'connecting' ? 'Connecting…' : syncStatus === 'offline' ? 'Sync offline' : 'Local only'}
+        </div>
       </header>
 
       <section className="hero">
@@ -197,6 +261,7 @@ export default function App() {
                     type="checkbox"
                     checked={checked}
                     onChange={() => toggleConstraint(item.key)}
+                    disabled={!isSyncReady}
                   />
                 </label>
               );
@@ -292,28 +357,31 @@ export default function App() {
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search guest name, family, or diet..."
                 />
-                <button type="button" className="small-btn" onClick={() => setShowGuestForm((shown) => !shown)}>
+                <button type="button" className="small-btn" disabled={!isSyncReady} onClick={() => setShowGuestForm((shown) => !shown)}>
                   {showGuestForm ? 'Cancel' : 'Add Guest'}
                 </button>
                 {guests.length > 0 && (
-                  <button type="button" className="small-btn danger" onClick={handleClearGuests}>Clear All</button>
+                  <button type="button" className="small-btn danger" disabled={!isSyncReady} onClick={handleClearGuests}>Clear All</button>
                 )}
               </div>
               {showGuestForm && (
                 <form className="guest-form" onSubmit={handleAddGuest}>
                   <input
                     required
+                    disabled={!isSyncReady}
                     value={guestDraft.name}
                     onChange={(event) => setGuestDraft((draft) => ({ ...draft, name: event.target.value }))}
                     placeholder="Guest name"
                   />
                   <input
                     required
+                    disabled={!isSyncReady}
                     value={guestDraft.family}
                     onChange={(event) => setGuestDraft((draft) => ({ ...draft, family: event.target.value }))}
                     placeholder="Family"
                   />
                   <select
+                    disabled={!isSyncReady}
                     value={guestDraft.diet}
                     onChange={(event) => setGuestDraft((draft) => ({ ...draft, diet: event.target.value }))}
                   >
@@ -321,9 +389,25 @@ export default function App() {
                     <option>Non-Veg</option>
                     <option>Jain</option>
                   </select>
-                  <label><input type="checkbox" checked={guestDraft.elderly} onChange={(event) => setGuestDraft((draft) => ({ ...draft, elderly: event.target.checked }))} /> Elder</label>
-                  <label><input type="checkbox" checked={guestDraft.wheelchair} onChange={(event) => setGuestDraft((draft) => ({ ...draft, wheelchair: event.target.checked }))} /> Wheelchair</label>
-                  <button type="submit" className="small-btn">Save & Solve</button>
+                  <label><input type="checkbox" disabled={!isSyncReady} checked={guestDraft.elderly} onChange={(event) => setGuestDraft((draft) => ({ ...draft, elderly: event.target.checked }))} /> Elder</label>
+                  <label><input type="checkbox" disabled={!isSyncReady} checked={guestDraft.wheelchair} onChange={(event) => setGuestDraft((draft) => ({ ...draft, wheelchair: event.target.checked }))} /> Wheelchair</label>
+                  {guests.length > 0 && (
+                    <label className="conflict-select">
+                      Conflicts
+                      <select
+                        multiple
+                        disabled={!isSyncReady}
+                        value={guestDraft.conflict_with}
+                        onChange={(event) => setGuestDraft((draft) => ({
+                          ...draft,
+                          conflict_with: Array.from(event.target.selectedOptions, (option) => option.value),
+                        }))}
+                      >
+                        {guests.map((guest) => <option key={guest.id} value={guest.id}>{guest.name}</option>)}
+                      </select>
+                    </label>
+                  )}
+                  <button type="submit" className="small-btn" disabled={!isSyncReady}>Save & Solve</button>
                 </form>
               )}
               <div className="guest-table-wrap">
@@ -340,7 +424,7 @@ export default function App() {
                         <td>{g.diet}</td>
                         <td>{g.elderly ? 'Elder ' : ''}{g.wheelchair ? '♿ ' : ''}{g.conflict_with?.length ? 'Conflict' : ''}</td>
                         <td><strong>{result.assignments[g.id]}</strong></td>
-                        <td><button type="button" className="row-remove" onClick={() => handleRemoveGuest(g.id)}>Remove</button></td>
+                        <td><button type="button" className="row-remove" disabled={!isSyncReady} onClick={() => handleRemoveGuest(g.id)}>Remove</button></td>
                       </tr>
                     ))}
                     {filteredGuests.length === 0 && (
@@ -375,7 +459,7 @@ export default function App() {
             <CheckCircle2 size={16} />
             <div>
               <strong>{result.all_hard_constraints_satisfied ? 'All hard constraints satisfied' : 'Some constraints relaxed'}</strong>
-              <span>Elders, wheelchair access, uncle separation</span>
+              <span>Elders, wheelchair access, guest conflicts</span>
             </div>
           </div>
 
@@ -396,7 +480,7 @@ export default function App() {
             <ul>
               <li>Elderly guests: <b>{result.insights.elderly_in_warm}/{result.insights.elderly_total}</b> in warm zone</li>
               <li>Wheelchair tables: <b>{result.insights.wheelchair_tables}</b> ({result.insights.wheelchair_ok}/{result.insights.wheelchair_total} seated OK)</li>
-              <li>Uncle A: <b>{result.insights.uncle_a_table}</b> | Uncle B: <b>{result.insights.uncle_b_table}</b></li>
+              <li>Conflict pairs: <b>{result.insights.conflicts_separated}/{result.insights.conflict_pairs}</b> separated</li>
               <li>Average table fill: <b>{result.insights.avg_fill}</b> guests</li>
               <li>Guests moved on last re-solve: <b>{result.moved_count}</b></li>
             </ul>

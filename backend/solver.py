@@ -6,7 +6,7 @@ Constraints handled:
   Hard:
     1. Elderly-first warm zone (grandparents / elders away from draughts)
     2. Wheelchair-accessible tables with clear routes from entrance
-    3. Conflict separation (e.g., Uncle A and Uncle B never at the same table)
+    3. Conflict separation (guests marked as conflicts never share a table)
     4. Table capacity limits
   Soft (optimised):
     5. Family grouping (keep same family together)
@@ -44,7 +44,7 @@ def solve_seating(
     c = {
         "elders_warm_zone": True,
         "wheelchair_access": True,
-        "uncle_separation": True,
+        "conflict_separation": True,
         "dietary_grouping": True,
         "family_grouping": True,
         **(constraints or {}),
@@ -64,7 +64,7 @@ def solve_seating(
             return False
         if c["wheelchair_access"] and guest.get("wheelchair") and not t["wheelchair_accessible"]:
             return False
-        if c["uncle_separation"]:
+        if c["conflict_separation"]:
             conflicts = set(guest.get("conflict_with", []))
             for other in table_guests[tid]:
                 if other["id"] in conflicts or guest["id"] in set(other.get("conflict_with", [])):
@@ -123,12 +123,15 @@ def solve_seating(
     elders_in_warm = sum(1 for g in guests if g.get("elderly") and table_map[assignments[g["id"]]]["zone"] == "warm")
     wheelchair_total = sum(1 for g in guests if g.get("wheelchair"))
     wheelchair_ok = sum(1 for g in guests if g.get("wheelchair") and table_map[assignments[g["id"]]]["wheelchair_accessible"])
-    uncle_a_table = assignments.get("G001", "—")
-    uncle_b_table = assignments.get("G002", "—")
-    uncle_separated = (
-        "G001" not in assignments
-        or "G002" not in assignments
-        or uncle_a_table != uncle_b_table
+    conflict_pairs = {
+        tuple(sorted((guest["id"], conflict_id)))
+        for guest in guests
+        for conflict_id in guest.get("conflict_with", [])
+        if guest["id"] in assignments and conflict_id in assignments
+    }
+    separated_conflict_pairs = sum(
+        assignments[guest_id] != assignments[conflict_id]
+        for guest_id, conflict_id in conflict_pairs
     )
 
     diet_counts_by_table = {
@@ -167,7 +170,7 @@ def solve_seating(
         len(unplaced) == 0
         and (not c["elders_warm_zone"] or elders_in_warm == elders_total)
         and (not c["wheelchair_access"] or wheelchair_ok == wheelchair_total)
-        and (not c["uncle_separation"] or uncle_separated)
+        and (not c["conflict_separation"] or separated_conflict_pairs == len(conflict_pairs))
     )
 
     return {
@@ -183,9 +186,8 @@ def solve_seating(
             "wheelchair_total": wheelchair_total,
             "wheelchair_ok": wheelchair_ok,
             "wheelchair_tables": sum(1 for t in tables if t["wheelchair_accessible"]),
-            "uncle_a_table": uncle_a_table,
-            "uncle_b_table": uncle_b_table,
-            "uncle_separated": uncle_separated,
+            "conflict_pairs": len(conflict_pairs),
+            "conflicts_separated": separated_conflict_pairs,
             "avg_fill": round(len(guests) / max(1, len(tables)), 1),
         },
         "tables": table_summaries,
