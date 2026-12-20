@@ -3,6 +3,7 @@
 A smart, constraint-aware seating planner for large winter weddings (400+ guests) built on **AWS Amplify**, **AWS Step Functions**, **AWS Lambda**, and **Amazon DynamoDB**.
 
 ## Features
+- **No Seeded Demo Data:** Starts empty and uses only guests entered live or supplied by the API.
 - **Elderly-First Warm Zone:** Keeps grandparents/elders in the warm zone away from draughts.
 - **Wheelchair Accessibility:** Reserves accessible tables with clear routes from the entrance.
 - **Conflict Management:** Separates conflicting guests (e.g., Uncle A and Uncle B) across tables.

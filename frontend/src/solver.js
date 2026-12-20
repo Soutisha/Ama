@@ -9,43 +9,7 @@ export const DEFAULT_TABLES = [
   { id: 'T8', label: 'T8', capacity: 50, zone: 'draught', wheelchair_accessible: true,  x: 82, y: 26 },
 ];
 
-const FAMILIES = [
-  'Sharma', 'Verma', 'Patel', 'Iyer', 'Mukherjee', 'Kapoor',
-  'Singh', 'Chatterjee', 'Nair', 'Rao', 'Gupta', 'Bose',
-];
 const DIETS = ['Veg', 'Non-Veg', 'Jain'];
-
-export function generateSampleGuests(count = 400) {
-  const guests = [
-    {
-      id: 'G001', name: 'Uncle A (Rajesh Sharma)', family: 'Sharma',
-      elderly: false, wheelchair: false, diet: 'Veg', conflict_with: ['G002'], rsvp: 'confirmed',
-    },
-    {
-      id: 'G002', name: 'Uncle B (Suresh Verma)', family: 'Verma',
-      elderly: false, wheelchair: false, diet: 'Non-Veg', conflict_with: ['G001'], rsvp: 'confirmed',
-    },
-  ];
-  for (let i = 3; i <= count; i++) {
-    const fam = FAMILIES[(i * 7) % FAMILIES.length];
-    const elderly = i <= 56;
-    const wheelchair = (i >= 57 && i <= 62) || i === 10 || i === 22 || i === 34;
-    const diet = (fam === 'Patel' || fam === 'Gupta') && i % 2 === 0
-      ? 'Jain'
-      : (i % 3 !== 0 ? 'Veg' : 'Non-Veg');
-    guests.push({
-      id: `G${String(i).padStart(3, '0')}`,
-      name: `${fam} Guest ${i}`,
-      family: fam,
-      elderly,
-      wheelchair,
-      diet,
-      conflict_with: [],
-      rsvp: 'confirmed',
-    });
-  }
-  return guests;
-}
 
 export function solveSeating(guests, constraints = {}, previousAssignments = {}) {
   const activeGuests = guests.filter((g) => g.rsvp !== 'cancelled');
@@ -117,7 +81,7 @@ export function solveSeating(guests, constraints = {}, previousAssignments = {})
   const wheelchairOk = activeGuests.filter((g) => g.wheelchair && tableMap[assignments[g.id]]?.wheelchair_accessible).length;
   const uncleATable = assignments.G001 || '—';
   const uncleBTable = assignments.G002 || '—';
-  const uncleSeparated = uncleATable !== uncleBTable;
+  const uncleSeparated = !assignments.G001 || !assignments.G002 || uncleATable !== uncleBTable;
 
   const tables = DEFAULT_TABLES.map((t) => {
     const gs = tableGuests[t.id];

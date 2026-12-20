@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from solver import generate_sample_guests, solve_seating
+from solver import solve_seating
 
 app = FastAPI(title="Shaadi Seating Solver API", version="1.0.0")
 app.add_middleware(
@@ -17,14 +17,16 @@ app.add_middleware(
 )
 
 STATE: dict[str, Any] = {
-    "guests": generate_sample_guests(400),
+    "guests": [],
     "last_assignments": {},
 }
 
 
 class SolveRequest(BaseModel):
     constraints: dict[str, bool] | None = None
-    event_id: str = "winter-shaadi-2026"
+    event_id: str = "live-shaadi"
+    guests: list[dict[str, Any]] | None = None
+    previous_assignments: dict[str, str] | None = None
 
 
 class RsvpUpdateRequest(BaseModel):
@@ -43,10 +45,12 @@ def health():
 
 @app.post("/solve")
 def solve(req: SolveRequest):
+    if req.guests is not None:
+        STATE["guests"] = req.guests
     result = solve_seating(
         guests=STATE["guests"],
         constraints=req.constraints,
-        previous_assignments=STATE["last_assignments"],
+        previous_assignments=req.previous_assignments or STATE["last_assignments"],
     )
     STATE["last_assignments"] = result["assignments"]
     return result
@@ -78,6 +82,6 @@ def rsvp_resolve(req: RsvpUpdateRequest):
 
 @app.post("/reset")
 def reset():
-    STATE["guests"] = generate_sample_guests(400)
+    STATE["guests"] = []
     STATE["last_assignments"] = {}
     return solve_seating(guests=STATE["guests"])

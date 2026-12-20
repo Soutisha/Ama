@@ -156,6 +156,22 @@ body {
   border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
 }
 .search-box input { border: none; outline: none; flex: 1; font-size: 13px; }
+.small-btn {
+  border: 1px solid var(--border); background: #fff; color: var(--text);
+  border-radius: 8px; padding: 7px 10px; cursor: pointer; font-weight: 700; font-size: 12px;
+}
+.small-btn.danger { color: #b91c1c; }
+.guest-form {
+  display: grid; grid-template-columns: 1.2fr 1fr 0.8fr auto auto auto;
+  align-items: center; gap: 8px; background: #fff; border: 1px solid var(--border);
+  border-radius: 10px; padding: 10px;
+}
+.guest-form input, .guest-form select {
+  min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 8px; font-size: 12px;
+}
+.guest-form label { display: flex; align-items: center; gap: 4px; font-size: 12px; }
+.row-remove { border: none; background: transparent; color: #b91c1c; cursor: pointer; font-size: 11px; }
+.empty-row { text-align: center; color: var(--muted); padding: 24px; }
 .guest-table-wrap { max-height: 380px; overflow: auto; background: #fff; border: 1px solid var(--border); border-radius: 10px; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { padding: 8px 10px; border-bottom: 1px solid #f5e6d3; text-align: left; }
@@ -201,4 +217,5 @@ th, td { padding: 8px 10px; border-bottom: 1px solid #f5e6d3; text-align: left; 
 
 @media (max-width: 1080px) {
   .workspace-grid { grid-template-columns: 1fr; }
+  .guest-form { grid-template-columns: 1fr 1fr; }
 }

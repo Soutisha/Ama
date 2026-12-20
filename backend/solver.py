@@ -16,7 +16,6 @@ Constraints handled:
 """
 from __future__ import annotations
 
-import random
 from collections import defaultdict
 from typing import Any
 
@@ -31,46 +30,7 @@ DEFAULT_TABLES: list[dict[str, Any]] = [
     {"id": "T8", "label": "T8", "capacity": 50, "zone": "draught", "wheelchair_accessible": True,  "x": 82, "y": 24},
 ]
 
-FAMILIES = [
-    "Sharma", "Verma", "Patel", "Iyer", "Mukherjee", "Kapoor",
-    "Singh", "Chatterjee", "Nair", "Rao", "Gupta", "Bose",
-]
 DIETS = ["Veg", "Non-Veg", "Jain"]
-
-
-def generate_sample_guests(count: int = 400, seed: int = 42) -> list[dict[str, Any]]:
-    rng = random.Random(seed)
-    guests: list[dict[str, Any]] = []
-
-    # Named conflict pair for clear demo visibility
-    guests.append({
-        "id": "G001", "name": "Uncle A (Rajesh Sharma)", "family": "Sharma",
-        "age_group": "adult", "elderly": False, "wheelchair": False,
-        "diet": "Veg", "conflict_with": ["G002"], "rsvp": "confirmed",
-    })
-    guests.append({
-        "id": "G002", "name": "Uncle B (Suresh Verma)", "family": "Verma",
-        "age_group": "adult", "elderly": False, "wheelchair": False,
-        "diet": "Non-Veg", "conflict_with": ["G001"], "rsvp": "confirmed",
-    })
-
-    for i in range(3, count + 1):
-        fam = FAMILIES[(i * 7) % len(FAMILIES)]
-        is_elderly = (i <= 56)  # 56 elderly guests for warm zone
-        is_wheelchair = (57 <= i <= 62) or (i in (10, 22, 34))  # wheelchair-requiring guests
-        diet = "Jain" if fam in ("Patel", "Gupta") and i % 2 == 0 else ("Veg" if i % 3 != 0 else "Non-Veg")
-        guests.append({
-            "id": f"G{i:03d}",
-            "name": f"{fam} Guest {i}",
-            "family": fam,
-            "age_group": "elder" if is_elderly else "adult",
-            "elderly": is_elderly,
-            "wheelchair": is_wheelchair,
-            "diet": diet,
-            "conflict_with": [],
-            "rsvp": "confirmed",
-        })
-    return guests
 
 
 def solve_seating(
@@ -79,7 +39,7 @@ def solve_seating(
     constraints: dict[str, bool] | None = None,
     previous_assignments: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    guests = [g for g in (guests or generate_sample_guests()) if g.get("rsvp", "confirmed") != "cancelled"]
+    guests = [g for g in (guests or []) if g.get("rsvp", "confirmed") != "cancelled"]
     tables = tables or DEFAULT_TABLES
     c = {
         "elders_warm_zone": True,
@@ -165,7 +125,11 @@ def solve_seating(
     wheelchair_ok = sum(1 for g in guests if g.get("wheelchair") and table_map[assignments[g["id"]]]["wheelchair_accessible"])
     uncle_a_table = assignments.get("G001", "—")
     uncle_b_table = assignments.get("G002", "—")
-    uncle_separated = uncle_a_table != uncle_b_table
+    uncle_separated = (
+        "G001" not in assignments
+        or "G002" not in assignments
+        or uncle_a_table != uncle_b_table
+    )
 
     diet_counts_by_table = {
         tid: {

@@ -13,7 +13,7 @@ import {
   Cloud,
   Sparkles,
 } from 'lucide-react';
-import { generateSampleGuests, solveSeating } from './solver.js';
+import { solveSeating } from './solver.js';
 
 const CONSTRAINT_ITEMS = [
   {
@@ -49,7 +49,15 @@ const CONSTRAINT_ITEMS = [
 ];
 
 export default function App() {
-  const [guests, setGuests] = useState(() => generateSampleGuests(400));
+  const [guests, setGuests] = useState([]);
+  const [showGuestForm, setShowGuestForm] = useState(false);
+  const [guestDraft, setGuestDraft] = useState({
+    name: '',
+    family: '',
+    diet: 'Veg',
+    elderly: false,
+    wheelchair: false,
+  });
   const [constraints, setConstraints] = useState({
     elders_warm_zone: true,
     wheelchair_access: true,
@@ -72,40 +80,70 @@ export default function App() {
 
   const toggleConstraint = (key) => {
     setPrevAssignments(result.assignments);
-    setConstraints((prev) => ({ ...prev, [key]: !prev[key] }));
+    setConstraints((prev) => {
+      const nextConstraints = { ...prev, [key]: !prev[key] };
+      persistPlan(guests, nextConstraints);
+      return nextConstraints;
+    });
     setLastBanner(`Updated constraint: ${key.replace(/_/g, ' ')}`);
   };
 
-  const handleRsvpResolve = async () => {
+  const persistPlan = async (nextGuests, nextConstraints = constraints) => {
+    const apiUrl = import.meta.env.VITE_API_URL;
+    if (!apiUrl) return;
+    try {
+      await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event_id: 'live-shaadi',
+          constraints: nextConstraints,
+          guests: nextGuests,
+          previous_assignments: prevAssignments,
+        }),
+      });
+    } catch {
+      setLastBanner('Live API unavailable. Changes are running in local realtime mode.');
+    }
+  };
+
+  const handleAddGuest = async (event) => {
+    event.preventDefault();
+    if (!guestDraft.name.trim() || !guestDraft.family.trim()) return;
+
     setPrevAssignments(result.assignments);
     const id = `G${String(guests.length + 1).padStart(3, '0')}`;
     const newGuest = {
       id,
-      name: `Late RSVP Elder ${guests.length + 1}`,
-      family: 'Sharma',
-      elderly: true,
-      wheelchair: false,
-      diet: 'Veg',
+      name: guestDraft.name.trim(),
+      family: guestDraft.family.trim(),
+      elderly: guestDraft.elderly,
+      wheelchair: guestDraft.wheelchair,
+      diet: guestDraft.diet,
       conflict_with: [],
       rsvp: 'confirmed',
     };
     const nextGuests = [...guests, newGuest];
     setGuests(nextGuests);
-    setLastBanner(`Added late RSVP (${newGuest.name}) & re-solved with minimal disruption.`);
+    setGuestDraft({ name: '', family: '', diet: 'Veg', elderly: false, wheelchair: false });
+    setShowGuestForm(false);
+    setLastBanner(`Added ${newGuest.name} and re-solved live.`);
+    await persistPlan(nextGuests);
+  };
 
-    // If AWS API Gateway endpoint is configured, also persist via Lambda + DynamoDB
-    const apiUrl = import.meta.env.VITE_API_URL;
-    if (apiUrl) {
-      try {
-        await fetch(apiUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ event_id: 'winter-shaadi-2026', constraints, guests: nextGuests }),
-        });
-      } catch {
-        // Silent fallback to local deterministic solver
-      }
-    }
+  const handleRemoveGuest = async (guestId) => {
+    setPrevAssignments(result.assignments);
+    const nextGuests = guests.filter((guest) => guest.id !== guestId);
+    setGuests(nextGuests);
+    setLastBanner('Guest removed and seating re-solved live.');
+    await persistPlan(nextGuests);
+  };
+
+  const handleClearGuests = async () => {
+    setPrevAssignments({});
+    setGuests([]);
+    setLastBanner('All live guest data cleared.');
+    await persistPlan([]);
   };
 
   const filteredGuests = useMemo(() => {
@@ -254,11 +292,44 @@ export default function App() {
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search guest name, family, or diet..."
                 />
+                <button type="button" className="small-btn" onClick={() => setShowGuestForm((shown) => !shown)}>
+                  {showGuestForm ? 'Cancel' : 'Add Guest'}
+                </button>
+                {guests.length > 0 && (
+                  <button type="button" className="small-btn danger" onClick={handleClearGuests}>Clear All</button>
+                )}
               </div>
+              {showGuestForm && (
+                <form className="guest-form" onSubmit={handleAddGuest}>
+                  <input
+                    required
+                    value={guestDraft.name}
+                    onChange={(event) => setGuestDraft((draft) => ({ ...draft, name: event.target.value }))}
+                    placeholder="Guest name"
+                  />
+                  <input
+                    required
+                    value={guestDraft.family}
+                    onChange={(event) => setGuestDraft((draft) => ({ ...draft, family: event.target.value }))}
+                    placeholder="Family"
+                  />
+                  <select
+                    value={guestDraft.diet}
+                    onChange={(event) => setGuestDraft((draft) => ({ ...draft, diet: event.target.value }))}
+                  >
+                    <option>Veg</option>
+                    <option>Non-Veg</option>
+                    <option>Jain</option>
+                  </select>
+                  <label><input type="checkbox" checked={guestDraft.elderly} onChange={(event) => setGuestDraft((draft) => ({ ...draft, elderly: event.target.checked }))} /> Elder</label>
+                  <label><input type="checkbox" checked={guestDraft.wheelchair} onChange={(event) => setGuestDraft((draft) => ({ ...draft, wheelchair: event.target.checked }))} /> Wheelchair</label>
+                  <button type="submit" className="small-btn">Save & Solve</button>
+                </form>
+              )}
               <div className="guest-table-wrap">
                 <table>
                   <thead>
-                    <tr><th>ID</th><th>Guest</th><th>Family</th><th>Diet</th><th>Needs</th><th>Table</th></tr>
+                    <tr><th>ID</th><th>Guest</th><th>Family</th><th>Diet</th><th>Needs</th><th>Table</th><th></th></tr>
                   </thead>
                   <tbody>
                     {filteredGuests.map((g) => (
@@ -269,8 +340,12 @@ export default function App() {
                         <td>{g.diet}</td>
                         <td>{g.elderly ? 'Elder ' : ''}{g.wheelchair ? '♿ ' : ''}{g.conflict_with?.length ? 'Conflict' : ''}</td>
                         <td><strong>{result.assignments[g.id]}</strong></td>
+                        <td><button type="button" className="row-remove" onClick={() => handleRemoveGuest(g.id)}>Remove</button></td>
                       </tr>
                     ))}
+                    {filteredGuests.length === 0 && (
+                      <tr><td colSpan="7" className="empty-row">No live guests yet. Add a guest to begin seating.</td></tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -312,8 +387,8 @@ export default function App() {
             </div>
           </div>
 
-          <button className="resolve-btn" onClick={handleRsvpResolve}>
-            <RefreshCw size={16} /> Re-solve after RSVP update
+          <button className="resolve-btn" onClick={() => { setView('guests'); setShowGuestForm(true); }}>
+            <RefreshCw size={16} /> Add live RSVP
           </button>
 
           <div className="insights">
